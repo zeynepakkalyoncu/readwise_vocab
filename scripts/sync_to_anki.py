@@ -17,7 +17,7 @@ Usage:
 Environment variables:
   GIST_ID       - ID of the private Gist
   GIST_PAT      - GitHub PAT with gist scope
-  ANKI_DECK     - Target deck name (default: "Vocabulary")
+  ANKI_DECK     - Target deck name (default: "English")
   ANKI_MODEL    - Note type / model name (default: "Basic")
   ANKI_CONNECT  - AnkiConnect URL (default: "http://localhost:8765")
 """
