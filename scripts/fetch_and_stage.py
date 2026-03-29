@@ -12,6 +12,7 @@ Runs in GitHub Actions on a schedule.
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -29,6 +30,22 @@ MAX_WORDS = int(os.environ.get("MAX_WORDS", "3"))
 READWISE_API = "https://readwise.io/api/v2"
 DICTIONARY_API = "https://api.dictionaryapi.dev/api/v2/entries/en"
 GIST_FILENAME = "vocab_cards.json"
+
+
+# ---------------------------------------------------------------------------
+# Text cleaning
+# ---------------------------------------------------------------------------
+def clean_term(raw: str) -> str:
+    """Normalize a highlight for dictionary lookup.
+
+    - Strip whitespace
+    - Lowercase
+    - Remove leading/trailing punctuation (keeps internal hyphens/apostrophes)
+    """
+    text = raw.strip().lower()
+    text = re.sub(r'^[^\w]+', '', text)   # leading punctuation
+    text = re.sub(r'[^\w]+$', '', text)   # trailing punctuation
+    return text.strip()
 
 
 # ---------------------------------------------------------------------------
@@ -51,6 +68,24 @@ def fetch_all_highlights() -> list[dict]:
     return highlights
 
 
+def fetch_all_books() -> dict[int, str]:
+    """Fetch all books from Readwise. Returns {book_id: title}."""
+    books = {}
+    url = f"{READWISE_API}/books/"
+    params = {"page_size": 1000}
+
+    while url:
+        resp = requests.get(url, headers=_readwise_headers(), params=params)
+        resp.raise_for_status()
+        data = resp.json()
+        for b in data.get("results", []):
+            books[b["id"]] = b.get("title", f"(book {b['id']})")
+        url = data.get("next")
+        params = {}
+
+    return books
+
+
 def delete_highlight(highlight_id: int) -> None:
     """Delete a single highlight from Readwise."""
     url = f"{READWISE_API}/highlights/{highlight_id}/"
@@ -63,17 +98,6 @@ def _readwise_headers() -> dict:
     return {"Authorization": f"Token {READWISE_TOKEN}"}
 
 
-def fetch_book_title(book_id: int) -> str:
-    """Fetch a book's title from Readwise by its ID."""
-    url = f"{READWISE_API}/books/{book_id}/"
-    try:
-        resp = requests.get(url, headers=_readwise_headers())
-        resp.raise_for_status()
-        return resp.json().get("title", f"(book {book_id})")
-    except Exception:
-        return f"(book {book_id})"
-
-
 # ---------------------------------------------------------------------------
 # Dictionary lookup
 # ---------------------------------------------------------------------------
@@ -82,13 +106,12 @@ def lookup_definition(term: str) -> str | None:
 
     Returns the first available definition, or None if not found.
     """
-    url = f"{DICTIONARY_API}/{requests.utils.quote(term.lower())}"
+    url = f"{DICTIONARY_API}/{requests.utils.quote(term)}"
     try:
         resp = requests.get(url, timeout=10)
         if resp.status_code != 200:
             return None
         data = resp.json()
-        # Navigate: [0].meanings[0].definitions[0].definition
         for entry in data:
             for meaning in entry.get("meanings", []):
                 part_of_speech = meaning.get("partOfSpeech", "")
@@ -176,35 +199,35 @@ def main() -> None:
 
     # 1b. Filter by book if requested
     if book_filter:
-        # Build a cache of book_id → title for highlights we have
-        book_ids = {h.get("book_id") for h in highlights if h.get("book_id")}
-        book_titles = {}
-        for bid in book_ids:
-            book_titles[bid] = fetch_book_title(bid)
-            time.sleep(0.2)
+        book_titles = fetch_all_books()
+        print(f"  Fetched {len(book_titles)} books from Readwise")
 
-        filtered = []
-        for h in highlights:
-            bid = h.get("book_id")
-            title = book_titles.get(bid, "")
-            if book_filter.lower() in title.lower():
-                filtered.append(h)
-
-        matched_books = {
-            book_titles[h["book_id"]]
-            for h in filtered
-            if h.get("book_id") in book_titles
+        # Find matching book IDs
+        matching_ids = {
+            bid for bid, title in book_titles.items()
+            if book_filter.lower() in title.lower()
         }
-        print(f"  Filtered to book(s): {', '.join(matched_books) or '(no match)'}")
-        print(f"  {len(filtered)} highlights match (from {len(highlights)} total)")
-        highlights = filtered
+        matched_names = [book_titles[bid] for bid in matching_ids]
 
-    # 2. Filter to short phrases
+        if not matching_ids:
+            print(f"  No books matching '{book_filter}'. Available titles:")
+            for title in sorted(set(book_titles.values())):
+                print(f"    - {title}")
+            return
+
+        print(f"  Filtered to book(s): {', '.join(matched_names)}")
+
+        highlights = [h for h in highlights if h.get("book_id") in matching_ids]
+        print(f"  {len(highlights)} highlights in matched book(s)")
+
+    # 2. Filter to short phrases and clean
     vocab_highlights = []
     for h in highlights:
-        text = h.get("text", "").strip()
-        word_count = len(text.split())
-        if 1 <= word_count <= MAX_WORDS and text.isascii():
+        raw = h.get("text", "").strip()
+        cleaned = clean_term(raw)
+        word_count = len(cleaned.split())
+        if 1 <= word_count <= MAX_WORDS and cleaned:
+            h["_cleaned"] = cleaned
             vocab_highlights.append(h)
 
     print(f"  Found {len(vocab_highlights)} vocabulary highlights (≤{MAX_WORDS} words)")
@@ -227,8 +250,8 @@ def main() -> None:
     processed_ids = []
 
     for h in vocab_highlights:
-        term = h["text"].strip()
-        if term.lower() in existing_terms:
+        term = h["_cleaned"]
+        if term in existing_terms:
             print(f"  Skipping duplicate: '{term}'")
             processed_ids.append(h["id"])
             continue
@@ -244,6 +267,7 @@ def main() -> None:
             }
             new_cards.append(card)
             processed_ids.append(h["id"])
+            existing_terms.add(term)  # prevent duplicates within same run
             print(f"  ✓ '{term}': {definition[:80]}...")
         else:
             print(f"  ✗ No definition found for '{term}' — skipping (will retry next run)")

@@ -3,7 +3,7 @@ sync_to_anki.py
 
 Runs locally (manually, on startup, or via cron).
 1. Reads staged vocabulary cards from a private GitHub Gist
-2. Creates Anki cards via AnkiConnect
+2. Creates Anki cards via AnkiConnect (with duplicate checking)
 3. Removes successfully synced cards from the Gist
 
 Requirements:
@@ -108,6 +108,23 @@ def ensure_deck_exists(deck_name: str) -> None:
     anki_request("createDeck", deck=deck_name)
 
 
+def get_existing_terms(deck_name: str) -> set[str]:
+    """Fetch all Front field values already in the deck to prevent duplicates."""
+    result = anki_request("findNotes", query=f'"deck:{deck_name}"')
+    note_ids = result.get("result", [])
+    if not note_ids:
+        return set()
+
+    result = anki_request("notesInfo", notes=note_ids)
+    notes = result.get("result", [])
+    terms = set()
+    for note in notes:
+        front = note.get("fields", {}).get("Front", {}).get("value", "")
+        if front:
+            terms.add(front.strip().lower())
+    return terms
+
+
 def add_note(term: str, definition: str) -> int | None:
     """Add a note to Anki. Returns note ID or None if duplicate."""
     result = anki_request(
@@ -158,20 +175,31 @@ def main() -> None:
     # 2. Ensure deck exists
     ensure_deck_exists(ANKI_DECK)
 
-    # 3. Add cards to Anki
+    # 3. Pre-fetch existing terms from Anki to check duplicates
+    existing_terms = get_existing_terms(ANKI_DECK)
+    print(f"  {len(existing_terms)} cards already in Anki deck '{ANKI_DECK}'")
+
+    # 4. Add cards to Anki
     synced = []
     failed = []
 
     for card in cards:
         term = card["term"]
         definition = card["definition"]
+
+        # Skip if already in Anki
+        if term.strip().lower() in existing_terms:
+            print(f"  ⊘ Already in Anki: {term}")
+            synced.append(card)
+            continue
+
         try:
             note_id = add_note(term, definition)
             if note_id:
                 print(f"  ✓ Added: {term}")
                 synced.append(card)
+                existing_terms.add(term.strip().lower())
             else:
-                # Duplicate — still remove from Gist
                 print(f"  ⊘ Duplicate, skipping: {term}")
                 synced.append(card)
         except RuntimeError as e:
@@ -182,7 +210,7 @@ def main() -> None:
                 print(f"  ✗ Failed: {term} — {e}")
                 failed.append(card)
 
-    # 4. Update Gist — keep only failed cards for retry
+    # 5. Update Gist — keep only failed cards for retry
     write_gist(failed)
     print(f"\nSynced {len(synced)} cards to Anki '{ANKI_DECK}'")
     if failed:
