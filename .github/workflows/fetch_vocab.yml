@@ -41,6 +41,6 @@ jobs:
             ARGS="$ARGS --dry-run"
           fi
           if [ -n "${{ inputs.book }}" ]; then
-            ARGS="$ARGS --book '${{ inputs.book }}'"
+            ARGS="$ARGS --book \"${{ inputs.book }}\""
           fi
           python scripts/fetch_and_stage.py $ARGS
