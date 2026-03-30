@@ -38,11 +38,12 @@ jobs:
           BOOK_FILTER: ${{ inputs.book }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          ARGS=""
+          CMD="python scripts/fetch_and_stage.py"
           if [ "$DRY_RUN" = "true" ]; then
-            ARGS="$ARGS --dry-run"
+            CMD="$CMD --dry-run"
           fi
           if [ -n "$BOOK_FILTER" ]; then
-            ARGS="$ARGS --book $BOOK_FILTER"
+            exec $CMD --book "$BOOK_FILTER"
+          else
+            exec $CMD
           fi
-          python scripts/fetch_and_stage.py $ARGS
