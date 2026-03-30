@@ -3,14 +3,13 @@
 Automatically turns short vocabulary highlights from Readwise (via Kobo) into Anki flashcards.
 
 ## Architecture
-
 ```
-Readwise → [GitHub Actions, daily] → GitHub Gist → [Local script] → Anki
+Readwise → [GitHub Actions, weekly] → GitHub Gist → [Local script] → Anki
 ```
 
-1. **Cloud (GitHub Actions)**: Fetches highlights from Readwise, filters to short phrases (≤3 words), looks up definitions via the [Free Dictionary API](https://dictionaryapi.dev/), stages results to a private GitHub Gist, and deletes processed highlights from Readwise.
+1. **Cloud (GitHub Actions)**: Fetches highlights from Readwise, filters to short phrases (≤3 words), cleans them (lowercase, strip punctuation), looks up definitions via the [Free Dictionary API](https://dictionaryapi.dev/), stages results to a private GitHub Gist, and deletes processed highlights from Readwise.
 
-2. **Local (`sync_to_anki.py`)**: Reads staged cards from the Gist, pushes them to Anki via [AnkiConnect](https://foosoft.net/projects/anki-connect/), and clears synced entries from the Gist.
+2. **Local (`sync_to_anki.py`)**: Reads staged cards from the Gist, checks for duplicates against existing cards in Anki, pushes new cards via [AnkiConnect](https://foosoft.net/projects/anki-connect/), and clears synced entries from the Gist.
 
 ## Setup
 
@@ -29,9 +28,10 @@ Readwise → [GitHub Actions, daily] → GitHub Gist → [Local script] → Anki
 
 ### 3. Create a GitHub PAT
 
-1. Go to [GitHub Settings → Tokens](https://github.com/settings/personal-access-tokens)
-2. Create a fine-grained token with **Gists** read/write permission
-3. Save the token
+1. Go to [GitHub Settings → Tokens](https://github.com/settings/tokens)
+2. Create a **classic** token (fine-grained tokens don't support Gists)
+3. Check **only** the `gist` scope
+4. Save the token
 
 ### 4. Set up the GitHub repo
 
@@ -43,7 +43,6 @@ Readwise → [GitHub Actions, daily] → GitHub Gist → [Local script] → Anki
    - `GIST_PAT` — from step 3
 
 ### 5. Set up the local script
-
 ```bash
 # Clone your repo locally
 pip install requests
@@ -56,26 +55,29 @@ cp .env.example .env
 ### 6. Run the local sync
 
 Whenever Anki is open:
-
 ```bash
 python scripts/sync_to_anki.py
 ```
 
-**Optional — auto-run on Anki startup (macOS):**
-
-Add to Anki's `addon21` folder or use a login hook / LaunchAgent that runs the script when Anki launches.
-
 **Optional — cron (runs every 30 min, only succeeds when Anki is open):**
-
 ```bash
 */30 * * * * cd /path/to/readwise-to-anki && python scripts/sync_to_anki.py >> /tmp/anki_sync.log 2>&1
 ```
 
+## Schedule
+
+The GitHub Actions workflow runs **weekly on Wednesday at 11:00 PM UTC**. You can change this in `.github/workflows/fetch_vocab.yml` by editing the cron expression.
+
+You can also trigger it manually at any time via **Actions → "Fetch Vocabulary from Readwise" → Run workflow**, with optional inputs:
+
+- **Preview only**: dry run — shows what would happen without writing to the Gist or deleting from Readwise
+- **Filter to a specific book**: substring match on book title (e.g. `Opinions` or `Hello Beautiful`)
+
 ## How it works
 
-### Highlight filtering
+### Highlight filtering and cleaning
 
-A Readwise highlight is treated as a vocabulary entry if it contains **≤3 words** and is ASCII text. This catches single words and short phrases like "fait accompli" or "raison d'être" (for non-ASCII, you can adjust the filter in `fetch_and_stage.py`).
+A Readwise highlight is treated as a vocabulary entry if it contains **≤3 words** after cleaning. Cleaning includes lowercasing, stripping leading/trailing whitespace, and removing leading/trailing punctuation (internal hyphens and apostrophes are preserved).
 
 ### Definition lookup
 
@@ -87,20 +89,22 @@ Uses the free [Dictionary API](https://dictionaryapi.dev/). If a definition isn'
 |-------|------|
 | *effulgent* | *(adjective) shining brightly; radiant* |
 
-Cards are tagged `readwise-vocab` in Anki for easy filtering.
+Cards are added to the **English** deck and tagged `readwise-vocab` in Anki for easy filtering.
 
 ### Duplicate handling
 
-- The cloud script skips terms already staged in the Gist
-- The local script skips terms that already exist in the target Anki deck
-- Both sides are idempotent — safe to re-run
+Duplicates are prevented at three levels:
+
+- **Cloud script (Gist)**: skips terms already staged in the Gist, and tracks terms within the same run to prevent intra-batch duplicates
+- **Local script (Anki pre-check)**: queries all existing Front field values in the target deck before adding, skipping anything already present
+- **AnkiConnect (fallback)**: `allowDuplicate: false` with deck-scoped duplicate checking as a final safety net
 
 ## Customization
 
 | Setting | Where | Default |
 |---------|-------|---------|
-| Schedule | `.github/workflows/fetch_vocab.yml` | Daily at 7 AM UTC |
+| Schedule | `.github/workflows/fetch_vocab.yml` | Weekly, Wednesday 11 PM UTC |
 | Max word count | Workflow env `MAX_WORDS` | 3 |
-| Anki deck name | `.env` → `ANKI_DECK` | Vocabulary |
+| Anki deck name | `.env` → `ANKI_DECK` | English |
 | Anki note type | `.env` → `ANKI_MODEL` | Basic |
 | Non-ASCII words | `fetch_and_stage.py` | Filtered out (remove `isascii()` check to include) |
